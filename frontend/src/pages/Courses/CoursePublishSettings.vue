@@ -1,0 +1,213 @@
+<template>
+	<SettingsGroup :title="__('Access')" icon="lucide-door-open">
+		<SettingSwitch
+			v-for="row in accessRows"
+			:key="row.label"
+			:label="row.label"
+			:summary="row.summary"
+			:modelValue="row.value"
+			@update:modelValue="row.set"
+		/>
+	</SettingsGroup>
+
+	<SettingsGroup :title="__('Pricing')" icon="lucide-credit-card">
+		<SettingSwitch
+			:label="__('Paid course')"
+			:summary="__('Learners pay to enroll.')"
+			:modelValue="Boolean(doc.paid_course)"
+			@update:modelValue="setPaidCourse"
+		/>
+		<SettingRow v-if="doc.paid_course" :label="__('Course price')">
+			<template #control>
+				<PriceInput
+					:currency="doc.currency"
+					:amount="doc.course_price"
+					:missing="isMissing?.('price')"
+					@update:currency="(value) => setField('currency', value)"
+					@update:amount="(value) => setField('course_price', value)"
+				/>
+			</template>
+		</SettingRow>
+		<CountryPrices
+			v-if="doc.paid_course"
+			v-bind="countryPrices"
+			v-on="countryPriceEvents"
+		/>
+	</SettingsGroup>
+
+	<SettingsGroup :title="__('Certificate')" icon="lucide-award">
+		<SettingSwitch
+			:label="__('Certificate')"
+			:summary="certificateSummary"
+			:modelValue="Boolean(doc.enable_certification)"
+			@update:modelValue="setCertificate"
+		/>
+		<template v-if="doc.enable_certification">
+			<template v-if="!doc.paid_course">
+				<SettingSwitch
+					:label="__('Paid certificate')"
+					:summary="__('Learners buy the certificate. The course stays free.')"
+					:modelValue="Boolean(doc.paid_certificate)"
+					@update:modelValue="setPaidCertificate"
+				/>
+				<SettingRow
+					v-if="doc.paid_certificate"
+					:label="__('Certificate price')"
+				>
+					<template #control>
+						<PriceInput
+							:currency="doc.currency"
+							:amount="doc.course_price"
+							:missing="isMissing?.('price')"
+							@update:currency="(value) => setField('currency', value)"
+							@update:amount="(value) => setField('course_price', value)"
+						/>
+					</template>
+				</SettingRow>
+				<CountryPrices
+					v-if="doc.paid_certificate"
+					v-bind="countryPrices"
+					v-on="countryPriceEvents"
+				/>
+			</template>
+			<SettingSwitch
+				:label="__('Evaluation')"
+				:info="__('Evaluators are the Graders you add in People.')"
+				:summary="
+					doc.evaluation && !hasGrader
+						? __('Add a Grader under People so learners can book.')
+						: __('An evaluator meets each learner before the certificate.')
+				"
+				:modelValue="Boolean(doc.evaluation)"
+				@update:modelValue="(on) => setField('evaluation', on ? 1 : 0)"
+			/>
+			<template v-if="doc.evaluation">
+				<SettingField
+					v-model="doc.timezone"
+					type="combobox"
+					:label="__('Timezone')"
+					:summary="__('Evaluation slots are shown in this timezone.')"
+					:options="timezoneOptions"
+					:placeholder="__('Select timezone')"
+					@update:modelValue="markDirty()"
+				/>
+			</template>
+			<SettingAction
+				:label="__('Certificate template')"
+				:summary="__('Certificates render from a Print Format.')"
+				:action="__('Manage templates')"
+				@click="openPrintFormats"
+			/>
+		</template>
+	</SettingsGroup>
+
+	<PaymentsAppDialog v-model="needsPaymentsApp" />
+</template>
+
+<script setup lang="ts">
+import { createResource } from 'frappe-ui'
+import { computed } from 'vue'
+import SettingAction from '@/components/InlineEdit/SettingAction.vue'
+import SettingField from '@/components/InlineEdit/SettingField.vue'
+import SettingRow from '@/components/InlineEdit/SettingRow.vue'
+import SettingSwitch from '@/components/InlineEdit/SettingSwitch.vue'
+import PriceInput from '@/components/InlineEdit/PriceInput.vue'
+import CountryPrices from '@/components/InlineEdit/CountryPrices.vue'
+import PaymentsAppDialog from '@/components/PaymentsAppDialog.vue'
+import { useCourseOffer } from '@/composables/useCourseOffer'
+import SettingsGroup from '@/components/InlineEdit/SettingsGroup.vue'
+import type { Resource } from '@/types'
+import type { LMSCourse } from '@/types/lms/LMSCourse'
+import { openExternal } from '@/utils/openExternal'
+import { membersWith } from '@/utils/people'
+
+/** The Access, Pricing and Certificate sections of the Settings tab. */
+const {
+	resource,
+	markDirty,
+	isMissing,
+	needsPaymentsApp,
+	setField,
+	setPaidCourse,
+	setCertificate,
+	setPaidCertificate,
+} = useCourseOffer()
+
+const doc = computed(() => resource.doc!)
+// A course sells either itself or its certificate, both at course_price.
+const countryPrices = computed(() => ({
+	prices: doc.value.prices,
+	enabled: doc.value.enable_country_prices,
+	amount: doc.value.course_price,
+	currency: doc.value.currency,
+}))
+const countryPriceEvents = {
+	'update:prices': (rows: LMSCourse['prices']) => setField('prices', rows),
+	'update:enabled': (on: number | boolean | undefined) =>
+		setField('enable_country_prices', on),
+}
+const hasGrader = computed(
+	() => membersWith(doc.value.people, 'Grader').length > 0
+)
+
+type Flag = 'upcoming' | 'featured' | 'enforce_lesson_completion'
+
+function setFlag(field: Flag | 'disable_self_learning', value: boolean): void {
+	;(doc.value as LMSCourse)[field] = value ? 1 : 0
+	markDirty()
+}
+
+const flagRow = (field: Flag, label: string, summary: string) => ({
+	label,
+	summary,
+	value: Boolean(doc.value[field]),
+	set: (value: boolean) => setFlag(field, value),
+})
+
+const accessRows = computed(() => [
+	{
+		label: __('Self enrollment'),
+		summary: doc.value.disable_self_learning
+			? __('Off: you enroll people from the Dashboard.')
+			: __('Learners enroll themselves.'),
+		value: !doc.value.disable_self_learning,
+		set: (value: boolean) => setFlag('disable_self_learning', !value),
+	},
+	flagRow(
+		'enforce_lesson_completion',
+		__('Lessons in sequence'),
+		__('Each lesson opens only after the previous one is complete.')
+	),
+	flagRow(
+		'upcoming',
+		__('Upcoming'),
+		__('Show the course before it opens. Learners can ask to be notified.')
+	),
+	flagRow(
+		'featured',
+		__('Featured'),
+		__('Highlight the course on the homepage.')
+	),
+])
+
+const certificateSummary = computed<string>(() => {
+	if (!doc.value.enable_certification) return __('No certificate.')
+	return doc.value.evaluation
+		? __('Learners book an evaluation; an evaluator passing them issues it.')
+		: __('Learners get it when they complete the course.')
+})
+
+const timezoneResource = createResource({
+	url: 'frappe.geo.country_info.get_country_timezone_info',
+	auto: true,
+	transform: (data: { all_timezones: string[] }) => data.all_timezones,
+}) as Resource<string[] | null>
+
+const timezoneOptions = computed<{ label: string; value: string }[]>(() =>
+	(timezoneResource.data || []).map((zone) => ({ label: zone, value: zone }))
+)
+
+function openPrintFormats(): void {
+	openExternal('/app/print-format?doc_type=LMS Certificate')
+}
+</script>
